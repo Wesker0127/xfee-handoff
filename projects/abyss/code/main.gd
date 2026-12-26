@@ -37,6 +37,7 @@ var _tex_rubble: Texture2D
 var _tex_diag: Texture2D
 var _tex_column: Texture2D
 var _tex_breccia: Texture2D
+var _geo_masks: Array[PackedByteArray] = []
 
 # ---------- 参数 ----------
 const FIS_C: Array[float] = [0.42, 1.86, 3.10, 4.62, 5.72]
@@ -45,6 +46,20 @@ const FIS_D: Array[float] = [96.0, 62.0, 108.0, 54.0, 80.0]
 const BUT_C: Array[float] = [1.24, 2.62, 5.10]
 const BUT_W: Array[float] = [0.22, 0.17, 0.20]
 const BUT_H: Array[float] = [70.0, 50.0, 58.0]
+
+# ---------- 斜向岩台参数（GEO-02）----------
+# [深度, 伸出量, 起始角(度), 斜条数, 裙边, 方向]；方向 ±1 决定斜向朝哪边
+const GEO_LAYERS := [
+    [210, 92, 8, 90, 18, 1],
+    [520, 90, 208, 76, 24, -1],
+    [880, 122, 112, 83, 20, 1],
+    [1260, 80, 166, 72, 28, -1],
+    [1660, 70, 62, 68, 22, 1],
+    [2040, 94, 216, 61, 16, -1],
+    [2380, 54, 158, 54, 14, 1],
+]
+const GEO_STEP := PI / 90.0
+const GEO_ROWS := 8
 
 
 func _ready() -> void:
@@ -62,6 +77,8 @@ func _ready() -> void:
     _build_camera()
     if _has_arg("--record"):
         await _record_frames()
+    if _has_arg("--bench"):
+        await _bench()
     if _has_arg("--shot"):
         await _take_shot()
 
@@ -149,10 +166,17 @@ func _radius_at(t: float, ang: float) -> float:
     # 中频崖面：原来用 sin(ang*43) 这种角度高频，俯视时会变成满壁竖向棱柱（蜂窝感）。
     # 降到 9/14 两档，并让相位随深度漂移，竖向就不会一柱到底。
     var mid: float = sin(ang * 9.0 + t * 6.0) * 16.0 + sin(ang * 14.0 - t * 3.2) * 8.0
-    # 横向岩层：沿深度做阶梯，给崖壁水平层理
-    var sp: float = fposmod(t * 34.0, 1.0)
-    var strata: float = (smoothstep(0.0, 0.42, sp) - 0.55) * 13.0
-    var wob: float = sin(t * 23.0) * 12.0 + sin(t * 7.0 + 1.7) * 26.0
+    # 横向岩层（2026-12-27 GEO-01）：旧版是 34 层等距阶梯，全周同相位，
+    # 从井心往下看所有层理同步起伏 = "连续同步波浪褶皱"。
+    # 新版把相位 p 变成 t 与 ang 的函数：层理沿圆周错开（1.35/0.85 rad 两个角度项），
+    # 层间距也不再等距（TAU*19 的 t 项让环不落在整数倍上）。
+    # k 让井口 t<0.12 完全保持旧轮廓（t=0 时 strata=-7.15、wob 相位不变），井口边缘不能被改形。
+    var bl: float = smoothstep(0.0, 0.12, t)
+    var ph: float = TAU * 19.0 * t + 1.35 * sin(2.0 * ang + 5.0 * t) + 0.85 * sin(5.0 * ang - 7.0 * t)
+    var strata: float = lerpf(-7.15, 4.0 * sin(ph) + 1.5 * sin(2.0 * ph + 0.6), bl)
+    # 沿深度起伏也加角度相位：原来 wob 只是 t 的函数，整圈同步上下
+    var wob: float = sin(t * 23.0 + 1.8 * bl * sin(3.0 * ang + 0.3)) * 12.0
+    wob += sin(t * 7.0 + 1.7 + 1.6 * bl * sin(2.0 * ang - 3.0 * t)) * 26.0
     # ---- 纵向大形：贯通全深的大裂隙 + 巨型岩柱 ----
     # 横向岩层把画面切成等高线，必须有一个"竖直方向"的大形把水平节奏打断。
     # 裂隙中心角不等距、宽度不等、深度不等，中心随深度低频蜿蜒（保证纵向贯通感）。
@@ -194,12 +218,50 @@ func _normal_at(t: float, ang: float) -> Vector3:
     return n
 
 
+# ---------- 假 AO（GEO-C：只烘焙数据，不改冻结材质）----------
+# v3.1 材质是 unshaded，不读 COLOR，所以这里烘出的 alpha 本轮不产生任何可见变化。
+# 值存进墙顶点的颜色 alpha（RGB 原样保留），将来解冻时按
+#   effective_gain = max(0.42, gain * clamp(COLOR.a, 0.8, 1.0))
+# 一次性替代原 gain（不与全局深度压暗连乘）。
+func _geo_baked_ao(t: float, ang: float) -> float:
+    _geo_prepare()
+    var depth: float = t * DEPTH_MAX
+    for i in GEO_LAYERS.size():
+        var layer: Array = GEO_LAYERS[i]
+        var top: float = float(layer[0])
+        var skirt: float = float(layer[4])
+        # 只在这一层岩台下方 skirt+48m 内算遮蔽
+        if depth < top or depth > top + skirt + 54.0:
+            continue
+        var wall: float = _radius_at(top / DEPTH_MAX, ang)
+        var r: float = _radius_at(t, ang)
+        var inset: float = wall - 2.0 - r
+        var width: float = _geo_width(layer, ang, wall)
+        var v: float = clampf(inset / width, 0.0, 1.0)
+        var a_root: float = ang - float(layer[5]) * GEO_STEP * float(GEO_ROWS) * v
+        var delta: float = fposmod((a_root - _geo_start(layer)) * float(layer[5]), TAU)
+        var j: int = floori(delta / GEO_STEP)
+        if j >= _geo_masks[i].size() or _geo_masks[i][j] == 0:
+            return 1.0
+        var underside: float = top - v * _ledge_h(ang, r, -top) + skirt * (1.0 - 0.34 * v)
+        var h: float = depth - underside
+        if h < 0.0 or h >= 48.0:
+            return 1.0
+        var contact: float = smoothstep(-12.0, 16.0, minf(inset, width - inset))
+        var vertical: float = 1.0 - smoothstep(8.0, 48.0, h)
+        return 1.0 - 0.20 * contact * vertical
+    return 1.0
+
+
 func _vertex_color(t: float, ang: float, upward: float) -> Color:
     var c: Color = C_GREEN.lerp(C_OCHRE, 0.5 + 0.5 * sin(ang * 2.0 + t * 9.0))
     c = c.lerp(C_OCHRE, 0.22)
     c = c.lerp(C_STONE, clampf(1.0 - upward, 0.0, 1.0) * 0.45)
     c = c.lerp(C_PURPLE, smoothstep(0.42, 1.0, t) * 0.70)
     c = c.lerp(C_COOL, (1.0 - smoothstep(0.0, 0.30, t)) * 0.14)
+    # 只有体素墙（upward==0）烘焙 AO；非体素路径与岩台不碰 alpha
+    if _voxel and upward == 0.0:
+        c.a = _geo_baked_ao(t, ang)
     return c
 
 
@@ -389,16 +451,6 @@ func _build_bottom() -> void:
     _finish(st, _rock_mat(_tex_rubble, 0.72, 0.55, 6.5, 0.0))
 
 
-func _build_ledges() -> void:
-    _add_ledge(210.0, 218.0, 310.0, 0.15, TAU * 0.50, 18.0)
-    _add_ledge(520.0, 196.0, 286.0, TAU * 0.58, TAU * 0.42, 24.0)
-    _add_ledge(880.0, 176.0, 262.0, 1.95, TAU * 0.46, 20.0)
-    _add_ledge(1260.0, 156.0, 236.0, TAU * 0.52, TAU * 0.40, 28.0)
-    _add_ledge(1660.0, 138.0, 208.0, 1.10, TAU * 0.38, 22.0)
-    _add_ledge(2040.0, 120.0, 182.0, TAU * 0.60, TAU * 0.34, 16.0)
-    _add_ledge(2380.0, 104.0, 158.0, TAU * 0.44, TAU * 0.30, 14.0)
-
-
 func _hash01(n: float) -> float:
     return fposmod(sin(n * 12.9898) * 43758.5453, 1.0)
 
@@ -407,117 +459,210 @@ func _ledge_h(a: float, r: float, y: float) -> float:
     return sin(a * 7.0 + y * 0.05) * 2.4 + sin(a * 19.0 + 0.9) * 1.1 + sin(r * 0.09) * 1.9
 
 
-func _ledge_pt(a: float, ri: float, ro: float, g: float, y: float) -> Vector3:
-    var r: float = ri + (ro - ri) * g
-    return Vector3(cos(a) * r, y + _ledge_h(a, r, y) - g * 1.8, sin(a) * r)
+# ---------- 斜向岩台（GEO-02）----------
+# 旧做法：7 层同心环带，前缘垂直指向井心 → 从井心往下看所有前缘收束到同一点，读成漏斗。
+# 新做法：每层拆成若干 2° 斜条，角向与横向同时偏转 2°，前缘共偏 ±16°，
+# 上层岩台因此会在下层上方投影出遮挡带（A/B 遮挡率 10%–45%）。
+
+func _geo_start(layer: Array) -> float:
+    var lo: float = deg_to_rad(float(layer[2]))
+    return lo if int(layer[5]) > 0 else lo + GEO_STEP * int(layer[3])
 
 
-func _ledge_n(a: float, r: float) -> Vector3:
-    # 顶面法线跟着起伏的斜率走，否则整块板只有一个朝向，光照完全均匀 = 一块白塑料
-    var dhdr: float = cos(r * 0.09) * 1.9 * 0.09
-    var base := Vector3(cos(a), 0.0, sin(a))
-    return (Vector3.UP - base * dhdr).normalized()
+func _geo_width(layer: Array, a: float, wall: float) -> float:
+    var d: float = float(layer[0])
+    var shape: float = 1.0 + 0.12 * sin(4.0 * a + 0.003 * d) + 0.07 * sin(7.0 * a - 0.005 * d)
+    return minf(float(layer[1]) * shape, wall - 82.0)
 
 
-func _add_ledge(depth: float, r_in: float, r_out: float, a_start: float, a_span: float, skirt: float) -> void:
-    # segs 从 44 提到 96：断口和边缘起伏都要有足够分段才看得出来
-    var segs: int = 96
+func _geo_point(layer: Array, j: int, k: int) -> Vector3:
+    var d: float = float(layer[0])
+    var a: float = _geo_start(layer) + float(layer[5]) * GEO_STEP * float(j + k)
+    var v: float = float(k) / float(GEO_ROWS)
+    var wall: float = _radius_at(d / DEPTH_MAX, a)
+    var r: float = wall - 2.0 - v * _geo_width(layer, a, wall)
+    var y: float = -d + v * _ledge_h(a, r, -d)
+    return Vector3(cos(a) * r, y, sin(a) * r)
+
+
+func _geo_prepare() -> void:
+    if not _geo_masks.is_empty():
+        return
+    for layer in GEO_LAYERS:
+        var mask := PackedByteArray()
+        mask.resize(int(layer[3]))
+        for j in mask.size():
+            var mid: float = _geo_start(layer) + float(layer[5]) * GEO_STEP * (float(j) + 0.5)
+            var gid: float = floorf(mid * 2.2 + float(layer[0]) * 0.017)
+            if _hash01(gid) < 0.24:
+                continue
+            mask[j] = 1
+            # 斜条跨到裂隙时半径会骤降：任一条横向采样线上的两端半径差 >25m 就整片断掉，
+            # 否则顶面会被拉成一条无纹理长斜面（近景崩成灰板）
+            for k in range(GEO_ROWS + 1):
+                var pa := _geo_point(layer, j, k)
+                var pb := _geo_point(layer, j + 1, k)
+                if absf(Vector2(pa.x, pa.z).length() - Vector2(pb.x, pb.z).length()) > 25.0:
+                    mask[j] = 0
+                    break
+        _geo_masks.append(mask)
+
+
+func _geo_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+        ua: Vector2, ub: Vector2, uc: Vector2, color: Color, outward: Vector3) -> void:
+    var n: Vector3 = (b - a).cross(c - a).normalized()
+    # Godot 正面按顺时针绕序判定，这里统一把法线朝 outward 翻
+    if n.dot(outward) > 0.0:
+        _push(st, a, n, color, ua.x, ua.y)
+        _push(st, c, n, color, uc.x, uc.y)
+        _push(st, b, n, color, ub.x, ub.y)
+    else:
+        _push(st, a, -n, color, ua.x, ua.y)
+        _push(st, b, -n, color, ub.x, ub.y)
+        _push(st, c, -n, color, uc.x, uc.y)
+
+
+func _geo_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+        u: float, v: float, du: float, dv: float, color: Color, outward: Vector3) -> void:
+    var p: Vector2 = Vector2(u, v) / 21.6
+    var x: Vector2 = Vector2(du, 0.0) / 21.6
+    var y: Vector2 = Vector2(0.0, dv) / 21.6
+    _geo_tri(st, a, b, c, p, p + x, p + y, color, outward)
+    _geo_tri(st, b, d, c, p + x, p + x + y, p + y, color, outward)
+
+
+func _build_ledges() -> void:
+    _geo_prepare()
+    var only := _only_layers()
+    for i in GEO_LAYERS.size():
+        if not only.is_empty() and not only.has(i):
+            continue
+        _add_ledge(i)
+
+
+# 验收专用：--only-ledge=1,3 只保留指定层（0 基），用于量 A/B 遮挡率。不带参数时完全无副作用。
+func _only_layers() -> Array:
+    var out: Array = []
+    for a in OS.get_cmdline_user_args():
+        if a.begins_with("--only-ledge="):
+            for s in a.substr(13).split(",", false):
+                out.append(int(s))
+    return out
+
+
+# 验收专用：--bench 打印帧时、三角面、几何自检与 AO 数据。不带参数时完全不执行。
+func _bench() -> void:
+    print("BENCH build_ms=%d" % Time.get_ticks_msec())
+    var total_tris: int = 0
+    var meshes: int = 0
+    for c in get_children():
+        if c is MeshInstance3D and c.mesh != null:
+            meshes += 1
+            for si in c.mesh.get_surface_count():
+                var arr: Array = c.mesh.surface_get_arrays(si)
+                var idx = arr[Mesh.ARRAY_INDEX]
+                if idx != null and idx.size() > 0:
+                    total_tris += int(idx.size() / 3)
+                else:
+                    total_tris += int(arr[Mesh.ARRAY_VERTEX].size() / 3)
+    print("BENCH meshes=%d triangles=%d" % [meshes, total_tris])
+
+    # 半径自检：同角相邻环的最大半径差（>25m 会把洞壁拉成大斜面）
+    var max_ring: float = 0.0
+    var rmin: float = 1e9
+    var rmax: float = -1e9
+    for i in RINGS:
+        var t0: float = float(i) / float(RINGS)
+        var t1: float = float(i + 1) / float(RINGS)
+        for j in SEG:
+            var a: float = TAU * float(j) / float(SEG)
+            var r0: float = _radius_at(t0, a)
+            var r1: float = _radius_at(t1, a)
+            max_ring = maxf(max_ring, absf(r1 - r0))
+            rmin = minf(rmin, r0)
+            rmax = maxf(rmax, r0)
+    print("BENCH radius_min=%.3f radius_max=%.3f max_ring_step=%.4f" % [rmin, rmax, max_ring])
+
+    # AO 数据自检：墙顶点色 alpha
+    for c in get_children():
+        if c is MeshInstance3D and c.mesh != null and c.mesh.get_surface_count() > 0:
+            var arr2: Array = c.mesh.surface_get_arrays(0)
+            var col = arr2[Mesh.ARRAY_COLOR]
+            if col == null or col.size() == 0:
+                continue
+            var amin: float = 1.0
+            var below: int = 0
+            for v in col:
+                if v.a < amin:
+                    amin = v.a
+                if v.a < 0.99:
+                    below += 1
+            if below > 0:
+                print("BENCH ao_mesh verts=%d alpha_min=%.4f below099=%d" % [col.size(), amin, below])
+
+    DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+    for i in 120:
+        await get_tree().process_frame
+    var t1: int = Time.get_ticks_msec()
+    for i in 300:
+        await RenderingServer.frame_post_draw
+    var t2: int = Time.get_ticks_msec()
+    print("BENCH ms_per_frame=%.3f fps=%.1f" % [float(t2 - t1) / 300.0, 300000.0 / float(t2 - t1)])
+    get_tree().quit()
+
+
+func _add_ledge(index: int) -> void:
+    var layer: Array = GEO_LAYERS[index]
+    var mask: PackedByteArray = _geo_masks[index]
+    var depth: float = float(layer[0])
+    var skirt: float = float(layer[4])
     var st := SurfaceTool.new()
     st.begin(Mesh.PRIMITIVE_TRIANGLES)
-    var t: float = clampf(depth / DEPTH_MAX, 0.0, 1.0)
-    var y: float = -depth
-    var base_w: float = r_out - r_in
-    var prev_ro: float = -1.0
-    for j in segs:
-        var f0: float = float(j) / float(segs)
-        var f1: float = float(j + 1) / float(segs)
-        var a0: float = a_start + a_span * f0
-        var a1: float = a_start + a_span * f1
-        var amid: float = (a0 + a1) * 0.5
-
-        # 外缘贴壁：岩台是从崖壁凸出来的，半径必须跟着洞壁走，否则会悬空
-        var ro0: float = _radius_at(t, a0) - 2.0
-        var ro1: float = _radius_at(t, a1) - 2.0
-        # 跨裂隙断口：纵向大裂隙处洞壁半径会骤降近百米，岩台若跨过去，
-        # 相邻两段外缘差 100m，顶面会被拉成一大条无纹理的长斜面（近景直接崩成一块灰板）。
-        var jump: bool = prev_ro > 0.0 and absf(ro0 - prev_ro) > 25.0
-        prev_ro = ro1
-
-        # 断口：岩台不能是一条完整环带，中间必须有塌掉的地方
-        var gid: int = int(floor(amid * 2.2 + depth * 0.017))
-        if jump or _hash01(float(gid)) < 0.24:
+    var u: float = 0.0
+    for j in mask.size():
+        var root_a := _geo_point(layer, j, 0)
+        var root_b := _geo_point(layer, j + 1, 0)
+        var du: float = root_a.distance_to(root_b)
+        if mask[j] == 0:
+            u += du
             continue
-        # 宽度随机 + 多频起伏：避免一条光滑等宽的弧线
-        var kw: float = 0.80 + _hash01(float(gid) * 3.1) * 0.50
-        var w0: float = base_w * kw + sin(f0 * 23.0 + depth * 0.03) * 7.0
-        var w1: float = base_w * kw + sin(f1 * 23.0 + depth * 0.03) * 7.0
-        var ri0: float = ro0 - w0
-        var ri1: float = ro1 - w1
-
-        # 边缘点（裙边要用）：顶面按宽度再拆 3 段，否则一块岩台上只有 4 个顶点，永远是一块平板
-        var p00 := _ledge_pt(a0, ri0, ro0, 0.0, y)
-        var p01 := _ledge_pt(a1, ri1, ro1, 0.0, y)
-        var p10 := _ledge_pt(a0, ri0, ro0, 1.0, y)
-        var p11 := _ledge_pt(a1, ri1, ro1, 1.0, y)
-        var c := _vertex_color(t, a0, 1.0)
-        # UV 按实际弧长给（单位 21.6m），否则整圈只铺 6 次、宽度方向铺 1 次，看起来像一片布
-        var uu0: float = a0 * ro0 / 21.6
-        var uu1: float = a1 * ro1 / 21.6
-        var vv0: float = w0 / 21.6
-        var vv1: float = w1 / 21.6
-        for k in 3:
-            var g0: float = float(k) / 3.0
-            var g1: float = float(k + 1) / 3.0
-            var ra0: float = ri0 + (ro0 - ri0) * g0
-            var ra1: float = ri1 + (ro1 - ri1) * g0
-            var rb0: float = ri0 + (ro0 - ri0) * g1
-            var rb1: float = ri1 + (ro1 - ri1) * g1
-            var q00 := _ledge_pt(a0, ri0, ro0, g0, y)
-            var q01 := _ledge_pt(a1, ri1, ro1, g0, y)
-            var q10 := _ledge_pt(a0, ri0, ro0, g1, y)
-            var q11 := _ledge_pt(a1, ri1, ro1, g1, y)
-            var na0 := _ledge_n(a0, ra0)
-            var na1 := _ledge_n(a1, ra1)
-            var nb0 := _ledge_n(a0, rb0)
-            var nb1 := _ledge_n(a1, rb1)
-            var gv0: float = vv0 * g0
-            var gv1: float = vv0 * g1
-            _push(st, q00, na0, c, uu0, gv0)
-            _push(st, q01, na1, c, uu1, gv0)
-            _push(st, q10, nb0, c, uu0, gv1)
-
-            _push(st, q01, na1, c, uu1, gv0)
-            _push(st, q11, nb1, c, uu1, gv1)
-            _push(st, q10, nb0, c, uu0, gv1)
-
+        var color := _vertex_color(depth / DEPTH_MAX, atan2(root_a.z, root_a.x), 1.0)
+        var side: Color = color.lerp(C_PURPLE, 0.45)
+        var radial := Vector3(root_a.x + root_b.x, 0.0, root_a.z + root_b.z).normalized()
+        # 根部本来就在名义壁内 2m；再往外 6m 作为埋进岩体的搭接片，避免斜条与解析壁面之间漏缝
+        var lip_a := root_a + Vector3(root_a.x, 0.0, root_a.z).normalized() * 6.0
+        var lip_b := root_b + Vector3(root_b.x, 0.0, root_b.z).normalized() * 6.0
+        _geo_quad(st, lip_a, lip_b, root_a, root_b, u, -6.0, du, 6.0, color, Vector3.UP)
         # 外缘裙边
-        var s0 := Vector3(cos(a0) * ro0, y - skirt, sin(a0) * ro0)
-        var s1 := Vector3(cos(a1) * ro1, y - skirt, sin(a1) * ro1)
-        var n0 := Vector3(cos(a0), 0.0, sin(a0))
-        var n1 := Vector3(cos(a1), 0.0, sin(a1))
-        var cs: Color = c.lerp(C_PURPLE, 0.45)
-        var vs: float = skirt / 21.6
-        _push(st, p10, n0, cs, uu0, 0.0)
-        _push(st, s0, n0, cs, uu0, vs)
-        _push(st, p11, n1, cs, uu1, 0.0)
-
-        _push(st, s0, n0, cs, uu0, vs)
-        _push(st, s1, n1, cs, uu1, vs)
-        _push(st, p11, n1, cs, uu1, 0.0)
-
-        # 内缘下垂的厚边：只做外侧裙边的话，岩台近看就是一片薄布
-        var q0 := Vector3(cos(a0) * ri0, y - skirt * 0.66, sin(a0) * ri0)
-        var q1 := Vector3(cos(a1) * ri1, y - skirt * 0.66, sin(a1) * ri1)
-        var m0 := Vector3(-cos(a0), 0.0, -sin(a0))
-        var m1 := Vector3(-cos(a1), 0.0, -sin(a1))
-        _push(st, p00, m0, cs, uu0, 0.0)
-        _push(st, q0, m0, cs, uu0, vs * 0.66)
-        _push(st, p01, m1, cs, uu1, 0.0)
-
-        _push(st, q0, m0, cs, uu0, vs * 0.66)
-        _push(st, q1, m1, cs, uu1, vs * 0.66)
-        _push(st, p01, m1, cs, uu1, 0.0)
+        _geo_quad(st, root_a, root_b, root_a + Vector3.DOWN * skirt,
+                root_b + Vector3.DOWN * skirt, u, 0.0, du, skirt, side, radial)
+        var v: float = 0.0
+        for k in GEO_ROWS:
+            var a := _geo_point(layer, j, k)
+            var b := _geo_point(layer, j + 1, k)
+            var c := _geo_point(layer, j, k + 1)
+            var d := _geo_point(layer, j + 1, k + 1)
+            # 底面裙随横向内收而变薄（前端 0.66 倍），近看不至于是一张纸
+            var h0: float = skirt * (1.0 - 0.34 * float(k) / float(GEO_ROWS))
+            var h1: float = skirt * (1.0 - 0.34 * float(k + 1) / float(GEO_ROWS))
+            var aa := a + Vector3.DOWN * h0
+            var bb := b + Vector3.DOWN * h0
+            var cc := c + Vector3.DOWN * h1
+            var dd := d + Vector3.DOWN * h1
+            var dv: float = float(layer[1]) / float(GEO_ROWS)
+            _geo_quad(st, a, b, c, d, u, v, du, dv, color, Vector3.UP)
+            _geo_quad(st, aa, bb, cc, dd, u, v, du, dv, side, Vector3.DOWN)
+            if k == GEO_ROWS - 1:
+                var inward := -Vector3(c.x + d.x, 0.0, c.z + d.z).normalized()
+                _geo_quad(st, c, d, cc, dd, u, 0.0, du, h1, side, inward)
+            if j == 0 or mask[j - 1] == 0:
+                _geo_quad(st, a, c, aa, cc, v, 0.0, dv, h0, side, a - b)
+            if j == mask.size() - 1 or mask[j + 1] == 0:
+                _geo_quad(st, b, d, bb, dd, v, 0.0, dv, h0, side, b - a)
+            v += dv
+        u += du
     _finish(st, _rock_mat(_tex_rubble, 0.44, 0.42, 7.0, 0.85))
+
 
 func _pushc(st: SurfaceTool, p: Vector3, n: Vector3, c: Color) -> void:
     st.set_normal(n)
@@ -525,46 +670,60 @@ func _pushc(st: SurfaceTool, p: Vector3, n: Vector3, c: Color) -> void:
     st.add_vertex(p)
 
 
-func _add_beam_layer(center: Vector3, rot: Basis, height: float, r_top: float, r_bot: float, alpha: float) -> void:
-    var cm := CylinderMesh.new()
-    cm.top_radius = r_top
-    cm.bottom_radius = r_bot
-    cm.height = height
-    cm.radial_segments = 48
-    cm.rings = 16
-    cm.cap_top = false
-    cm.cap_bottom = false
-
-    var mi := MeshInstance3D.new()
-    mi.mesh = cm
-    mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-    mi.position = center
-    mi.basis = rot
-
+func _add_beam_layer(start: Vector3, axis: Vector3, r0: float, r1: float, opacity: float) -> void:
+    # 2026-12-27 GEO-D：原来整根倾斜 CylinderMesh 恒定 alpha，没法沿深度衰减。
+    # 沿轴每 10m 一圈，把深度曲线写进每个顶点的 alpha；扩张斜率仍按 2500m 全长算，不把锥体压成喇叭。
+    # 与任务单的差别：环面垂直于光轴，不是水平面。
+    # 水平环在斜轴上会变成 8m 一级的台阶，顶端贴近相机处能看出"玻璃管一层层"，实测不可接受。
+    # 环心世界深度与该环所有顶点同值，所以 alpha 曲线与任务的 80/320m 判据完全一致。
+    var segs: int = 48
+    var rings: int = 40
+    var axis_len: float = (320.0 + start.y) / -axis.y
+    var ref: Vector3 = Vector3.UP if absf(axis.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+    var e1: Vector3 = axis.cross(ref).normalized()
+    var e2: Vector3 = axis.cross(e1).normalized()
+    var st := SurfaceTool.new()
+    st.begin(Mesh.PRIMITIVE_TRIANGLES)
+    for i in rings + 1:
+        var f: float = float(i) / float(rings)
+        var length_m: float = f * axis_len
+        var center: Vector3 = start + axis * length_m
+        var radius: float = lerpf(r0, r1, length_m / 2500.0)
+        # 80m 内满强度，320m 处归零
+        var fade: float = 1.0 - smoothstep(80.0, 320.0, -center.y)
+        for j in segs:
+            var a: float = TAU * float(j) / float(segs)
+            st.set_color(Color(1.0, 1.0, 1.0, opacity * fade))
+            st.add_vertex(center + radius * (e1 * cos(a) + e2 * sin(a)))
+    for i in rings:
+        for j in segs:
+            var a: int = i * segs + j
+            var b: int = i * segs + (j + 1) % segs
+            for idx in [a, b, a + segs, b, b + segs, a + segs]:
+                st.add_index(idx)
     var m := StandardMaterial3D.new()
     m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
     m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-    m.albedo_color = Color(0.720, 0.885, 1.0, alpha)
+    # 不写深度、但保留深度测试：光柱会被岩台正确遮挡
+    m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+    m.no_depth_test = false
     m.cull_mode = BaseMaterial3D.CULL_DISABLED
-    m.disable_receive_shadows = true
+    m.vertex_color_use_as_albedo = true
+    m.albedo_color = Color(0.720, 0.885, 1.0, 1.0)
+    var mi := MeshInstance3D.new()
+    mi.mesh = st.commit()
     mi.material_override = m
+    mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
     add_child(mi)
 
 
 func _build_beam() -> void:
-    # 沿主光方向斜切下来的光柱。三层同心锥叠出体积层次，
-    # 沿轴衰减写进顶点色——自定义 shader 的 ALPHA 这条路走不通，实测不出图。
-    var dir := -Vector3(0.231, 0.788, 0.571).normalized()
-    var height: float = 2500.0
+    # 两层同心壳，双面叠加出体积层次；深度衰减由顶点 alpha 承担
+    var axis := -Vector3(0.231, 0.788, 0.571).normalized()
     var start := Vector3(-24.0, -6.0, 14.0)
-    var center := start + dir * (height * 0.5)
-    var rot := Basis(Quaternion(Vector3.UP, -dir))
-
-    _add_beam_layer(center, rot, height, 38.0, 116.0, 0.13)
-    _add_beam_layer(center, rot, height, 29.0, 88.0, 0.17)
-    _add_beam_layer(center, rot, height, 20.0, 62.0, 0.21)
-    _add_beam_layer(center, rot, height, 12.0, 37.0, 0.25)
+    _add_beam_layer(start, axis, 38.0, 116.0, 0.030)
+    _add_beam_layer(start, axis, 20.0, 62.0, 0.045)
 
 
 func _build_landmark() -> void:

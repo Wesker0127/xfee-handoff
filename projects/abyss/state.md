@@ -43,3 +43,18 @@
 - 报告：`projects/abyss/reports/depth-round01.md`
 - 对比图：`projects/abyss/shots/cmp_depth_before_after.jpg`、`cmp_detail_curve.jpg`、`cmp_far_regression.jpg`
 - 当前材质源码：`projects/abyss/code/voxel_paint.gdshader`（已是 v3.1）
+
+## 6 round 02 已落地（2026-12-27，几何侧 GEO-01/02）
+
+按任务单 `tasks/abyss-geo-01.md` 实装 Astra 的 A/B/C/D 四段，**材质 v3.1 与雾、世界尺寸、三机位全部冻结未动**：
+
+- A 井壁低频轮廓：半径 146.339–423.777，最大同角环差 4.8746m（门槛 25m）。
+- B 斜向岩台 + C AO 烘焙数据：遮挡率 L3/L4 18.69%、L6/L7 18.25%（目标带 10–45%）；C 阶段对画面 0 像素变化（只烘焙不论可见）。
+- D 光柱：Astra 原方案为水平环，实机出现 8m 一级台阶带 → 改 D2（环面垂直光轴 + 逐顶点深度 alpha），80m 开始衰减、320m 归零，深度测试保留、不写深度。静态射线裁剪本轮未做。
+- 性能：三角 164,830 → 175,494（+6.5%），建网 19,892 → 20,396ms（+2.5%），deep 机位帧时 1.280 → 1.303ms（1.02×）。
+- 仍未解决（等主创拍板）：光柱中段无光导致"柱感"变弱；岩台在 deep 俯视角仍读作扁平刀片。
+- 回执与下一轮请求：`tasks/abyss-geo-01-feedback.md`
+- 报告：`projects/abyss/reports/geo-round02.md`
+- 对比图：`projects/abyss/shots/cmp_geo_deep.jpg`（v3.1 / A / A+B+C / A+B+C+D2）、`cmp_geo_near.jpg`、`cmp_geo_far.jpg`
+- 当前源码：`projects/abyss/code/main.gd`（930 行）
+- 测量口径提醒：`v2_*` 是冻结的 v3.1 基线，`new_*` 是 Astra 原曲线那版，别拿错；遮挡率必须零阈值。
