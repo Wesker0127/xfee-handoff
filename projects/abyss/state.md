@@ -31,3 +31,15 @@
 - 出图：`godot --path world -- --shot --voxel [--deep|--near|--far]` → `docs/shots/shot_tex_00.png`
 - 资产方案：色卡 + 明暗模板（不再用 1536px 水彩贴图）
 - 禁改：`world/*.tscn`、`project.godot`
+
+## 5. round 01 已落地（2026-12-27，材质侧 v3.1）
+
+按任务单 `tasks/abyss-depth-01.md` 实装并实机验证：
+
+- 深度分段提前（浅转中 120–780m、中转深 780–1780m）、深层光能量衰减（180–1980m，最低 0.42，近距 <80m 保护回 1.0）、远景细节衰减（**400–1600m**，非原案 90–700m）、雾改深冷紫灰且 density 0.00062 → 0.00038。
+- 实测：deep 机位中心亮度 0.277 → 0.143，中心 R-B +0.004 → −0.051，全图均值仅降 0.026。
+- **仍像大碗**，根因在几何（宽深比 3.95、岩台放射状楔形、岩壁重复褶皱）。
+- 回执与偏离说明：`tasks/abyss-depth-01-feedback.md`
+- 报告：`projects/abyss/reports/depth-round01.md`
+- 对比图：`projects/abyss/shots/cmp_depth_before_after.jpg`、`cmp_detail_curve.jpg`、`cmp_far_regression.jpg`
+- 当前材质源码：`projects/abyss/code/voxel_paint.gdshader`（已是 v3.1）
