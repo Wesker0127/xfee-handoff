@@ -70,3 +70,13 @@
 - **AO 未启用**（等主创批准解冻墙实例）。
 - 回执：`tasks/abyss-geo-02-feedback.md`；报告：`projects/abyss/reports/geo-round03.md`；源码：`projects/abyss/code/main.gd`（1357 行）
 - 图：`projects/abyss/shots/geo02_oblique_full.png`、`geo02_oblique_no_ledge.png`、`geo02_oblique_ledge_L3.png`、`geo02_oblique_id_L3.png`、`geo02_beam_clip_deep.png`
+
+## 8 进入地标阶段（2026-12-27，abyss-landmark-01 调查完成）
+
+- Astra 已同意岩台几何阶段性收尾（T=33.74px / W=98px 通过，保持 ±16°，不加厚，不改宽深比）；光柱维持 D2 + 静态裁剪，不提亮、不加贯穿外壳。
+- 新增 `register_occluder()` 与 `_ready` 生成顺序调整（landmark 先于 beam），光柱裁剪现在能看见显式注册的地标网格；改动后 deep 与上一轮 0 像素差。
+- 新增 `--ao`（Astra 给定机位 FOV65 / (15,-960,25) / (-160,-910,-116)）与 `--l0`（第一层平台选点）诊断机位，均已实机出图。
+- 新增 `--ledge-survey`：按生成同源公式普查七层岩台范围与可用平坦区。L0（210m）68 条存活、三段角向（8–90°/116–152°/170–188°）、总面积 93,363 m²、100% 满足坡≤8°且宽≥6m；最大区 #0 为 56,785 m²、平均宽 95.5m、区中心 (149.9,-209.8,204.5)。
+- 碰撞系统现状：全工程 0 个碰撞体；玩家为 `fly_camera.gd` 自由飞行（无重力无碰撞）。可行走路线 a/b/c 待主创选。
+- 任务单：`tasks/abyss-landmark-01.md`（含 L0 实测、抽样点、资产与接口清单、交付要求）；原始数据：`code/ledge_survey.txt`；图：`shots/geo03_ao_camera.png`、`shots/landmark01_l0_platform.png`
+- 源码：`code/main.gd`（1,455 行）

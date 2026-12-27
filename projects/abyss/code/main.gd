@@ -120,8 +120,9 @@ func _ready() -> void:
     _build_wall()
     _build_bottom()
     _build_ledges()
-    _build_beam()
+    # 地标先于光柱：光柱静态裁剪采集遮挡体（含 register_occluder 注册的地标）时它们必须已存在
     _build_landmark()
+    _build_beam()
     _build_camera()
     if _has_arg("--geo-metric"):
         for i in 3:
@@ -593,6 +594,98 @@ func _build_ledges() -> void:
         if not only.is_empty() and not only.has(i):
             continue
         _add_ledge(i)
+    if _has_arg("--ledge-survey"):
+        _ledge_survey()
+        get_tree().quit()
+        return
+
+
+# 验收/选点专用：按网格同源公式普查每层岩台的实际范围、可用平坦区，供地标选点。
+# 只读 _geo_masks 与 _geo_point，不生成任何网格，不带参数时完全不执行。
+func _ledge_survey() -> void:
+    for li in GEO_LAYERS.size():
+        var layer: Array = GEO_LAYERS[li]
+        var mask: PackedByteArray = _geo_masks[li]
+        var d: float = float(layer[0])
+        var strips: int = 0
+        var r_root_min: float = 1e9
+        var r_root_max: float = -1e9
+        var r_tip_min: float = 1e9
+        var r_tip_max: float = -1e9
+        var y_min: float = 1e9
+        var y_max: float = -1e9
+        var a_min: float = 1e9
+        var a_max: float = -1e9
+        var area_total: float = 0.0
+        var area_flat: float = 0.0
+        var flat_runs: Array = []
+        var run: Dictionary = {}
+        for j in mask.size():
+            var p0: Vector3 = _geo_point(layer, j, 0)
+            var p1: Vector3 = _geo_point(layer, j + 1, 0)
+            var p2: Vector3 = _geo_point(layer, j, GEO_ROWS)
+            var r0: float = Vector2(p0.x, p0.z).length()
+            var r1: float = Vector2(p2.x, p2.z).length()
+            if mask[j] == 0:
+                if not run.is_empty():
+                    flat_runs.append(run)
+                    run = {}
+                continue
+            strips += 1
+            var ac: float = rad_to_deg(atan2(p0.z + p1.z, p0.x + p1.x))
+            a_min = minf(a_min, ac)
+            a_max = maxf(a_max, ac)
+            r_root_min = minf(r_root_min, r0)
+            r_root_max = maxf(r_root_max, r0)
+            r_tip_min = minf(r_tip_min, r1)
+            r_tip_max = maxf(r_tip_max, r1)
+            y_min = minf(y_min, minf(p0.y, p2.y))
+            y_max = maxf(y_max, maxf(p0.y, p2.y))
+            var width: float = r0 - r1
+            var arc: float = p0.distance_to(p1)
+            var slope: float = rad_to_deg(atan2(absf(p2.y - p0.y), maxf(width, 0.001)))
+            var area: float = width * arc
+            area_total += area
+            var flat: bool = slope <= 8.0 and width >= 6.0
+            if flat:
+                area_flat += area
+            if not run.is_empty() and (not flat or j != int(run["j1"]) + 1):
+                flat_runs.append(run)
+                run = {}
+            if flat:
+                if run.is_empty():
+                    run = {"j0": j, "j1": j, "area": 0.0, "slope": 0.0, "width": 0.0, "n": 0,
+                        "mid": (p0 + p2) * 0.5, "ang": 0.0}
+                run["j1"] = j
+                run["area"] = float(run["area"]) + area
+                run["slope"] = maxf(float(run["slope"]), slope)
+                run["width"] = float(run["width"]) + width
+                run["n"] = int(run["n"]) + 1
+                run["mid"] = (Vector3(run["mid"]) * float(int(run["n"]) - 1) + (p0 + p2) * 0.5) / float(int(run["n"]))
+                run["ang"] = ac
+        if not run.is_empty():
+            flat_runs.append(run)
+        print("SURVEY L%d depth=%.0f strips=%d ang=%.1f..%.1f r_root=%.1f..%.1f r_tip=%.1f..%.1f y=%.2f..%.2f" % [
+            li, d, strips, a_min, a_max, r_root_min, r_root_max, r_tip_min, r_tip_max, y_min, y_max])
+        print("SURVEY L%d area_total=%.0f m2 area_flat=%.0f m2 (%.1f%%) runs=%d" % [
+            li, area_total, area_flat, 100.0 * area_flat / maxf(area_total, 1.0), flat_runs.size()])
+        flat_runs.sort_custom(func(x, y): return float(x["area"]) > float(y["area"]))
+        for i in mini(6, flat_runs.size()):
+            var r: Dictionary = flat_runs[i]
+            var n: int = int(r["n"])
+            var mid: Vector3 = r["mid"]
+            print("ZONE L%d #%d j=%d..%d n=%d ang=%.1f area=%.0f width_avg=%.1f slope_max=%.1f mid=(%.1f,%.1f,%.1f) r=%.1f" % [
+                li, i, int(r["j0"]), int(r["j1"]), n, float(r["ang"]), float(r["area"]),
+                float(r["width"]) / float(maxi(n, 1)), float(r["slope"]), mid.x, mid.y, mid.z,
+                Vector2(mid.x, mid.z).length()])
+        # 第一层抽样点：给地标选点用的真实台面坐标（j 为角向条号，k 为横向行号 0=根部 8=外缘）
+        if li == 0:
+            for j in [4, 12, 20, 28, 36]:
+                for k in [2, 6]:
+                    var sp: Vector3 = _geo_point(layer, j, k)
+                    print("SPOT L0 j=%d k=%d ang=%.1f world=(%.1f,%.1f,%.1f) r=%.1f" % [
+                        j, k, rad_to_deg(atan2(sp.z, sp.x)), sp.x, sp.y, sp.z,
+                        Vector2(sp.x, sp.z).length()])
 
 
 # 验收专用：--only-ledge=1,3 只保留指定层（0 基），用于量 A/B 遮挡率。不带参数时完全无副作用。
@@ -961,10 +1054,17 @@ func _build_beam() -> void:
 var _wall_verts: PackedVector3Array = PackedVector3Array()
 var _ledge_tris: PackedVector3Array = PackedVector3Array()
 var _ledge_bins: Dictionary = {}
+var _occ_reg: Array = []   # 显式注册的遮挡网格（地标/地物），_collect_occ 按 mi.transform 归到根坐标
 
 const BEAM_SEGS := 48
 const BEAM_RINGS := 40
 const ANG_BINS := 720
+
+
+# 新增地标（木屋/栈道/吊桥/巨树/瀑布/平台）必须调用本函数，否则光柱静态裁剪看不见它。
+# 另外 _build_beam 必须晚于所有遮挡体生成（见 _ready 调用顺序），否则采集时网格还不存在。
+func register_occluder(mi: MeshInstance3D) -> void:
+    _occ_reg.append(mi)
 
 
 func _collect_occ() -> void:
@@ -996,6 +1096,34 @@ func _collect_occ() -> void:
             var list: PackedInt32Array = _ledge_bins[b]
             list.append(int(base / 3) + k)
             _ledge_bins[b] = list
+    # 显式注册的遮挡网格（地标）：按 mi.transform 变换到根坐标后并入同一三角形池
+    for mi in _occ_reg:
+        if mi == null or mi.mesh == null:
+            continue
+        var xf: Transform3D = mi.transform
+        for si in mi.mesh.get_surface_count():
+            var arr2: Array = mi.mesh.surface_get_arrays(si)
+            var vs2: PackedVector3Array = arr2[Mesh.ARRAY_VERTEX]
+            var ix2 = arr2[Mesh.ARRAY_INDEX]
+            var b2: int = _ledge_tris.size()
+            if ix2 != null and ix2.size() > 0:
+                for ii in ix2:
+                    _ledge_tris.append(xf * vs2[ii])
+            else:
+                for v2 in vs2:
+                    _ledge_tris.append(xf * v2)
+            var nt2: int = int((_ledge_tris.size() - b2) / 3)
+            for k2 in nt2:
+                var q0: Vector3 = _ledge_tris[b2 + k2 * 3]
+                var q1: Vector3 = _ledge_tris[b2 + k2 * 3 + 1]
+                var q2: Vector3 = _ledge_tris[b2 + k2 * 3 + 2]
+                var cq: Vector3 = (q0 + q1 + q2) / 3.0
+                var bb: int = posmod(int(floor((atan2(cq.z, cq.x) + PI) / TAU * float(ANG_BINS))), ANG_BINS)
+                if not _ledge_bins.has(bb):
+                    _ledge_bins[bb] = PackedInt32Array()
+                var lb: PackedInt32Array = _ledge_bins[bb]
+                lb.append(int(b2 / 3) + k2)
+                _ledge_bins[bb] = lb
 
 
 # Möller–Trumbore（双面：取绝对值判平行，t>eps 即算命中）
@@ -1162,6 +1290,7 @@ func _build_landmark() -> void:
     tower.rotation_degrees = Vector3(3.0, 20.0, -4.0)
     tower.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
     add_child(tower)
+    register_occluder(tower)
 
     var lamp := OmniLight3D.new()
     lamp.light_color = C_WARM
@@ -1197,6 +1326,16 @@ func _build_camera() -> void:
         _cam.fov = 58.0
         _cam.position = Vector3(45.0, -750.0, 50.0)
         _cam.look_at(Vector3(-160.0, -880.0, -116.0), Vector3.UP)
+    elif _has_arg("--ao"):
+        # GEO-03 诊断机位（Astra 建议，2026-12-27）：从 960m 仰视，看岩台底面与遮蔽关系
+        _cam.fov = 65.0
+        _cam.position = Vector3(15.0, -960.0, 25.0)
+        _cam.look_at(Vector3(-160.0, -910.0, -116.0), Vector3.UP)
+    elif _has_arg("--l0"):
+        # LANDMARK-01 选点机位：第一层 210m 最大平台（ZONE L0 #0，中心约 (150,-210,205)，r=253）
+        _cam.fov = 58.0
+        _cam.position = Vector3(30.0, -140.0, 60.0)
+        _cam.look_at(Vector3(150.0, -215.0, 200.0), Vector3.UP)
     elif _has_arg("--deep"):
         # 井内向下看机位：这才是判断"深渊"的机位
         _cam.fov = 78.0
