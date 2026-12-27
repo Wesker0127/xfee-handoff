@@ -90,3 +90,16 @@
 - 报告 `projects/abyss/reports/ao-round01.md`；开工任务单 `tasks/abyss-landmark-01-decision.md`；`tasks/abyss-landmark-01.md` §5 已标注拍板结果。
 - 源码同步：`projects/abyss/code/main.gd`、`code/voxel_paint.gdshader`、`code/aostat.ps1`；图：`shots/ao01_ab_ao.png`、`shots/ao01_ab_ao_on.png`、`shots/ao01_abl0_off.png`、`shots/ao01_abl0_on.png`。
 - 待 Astra：样板区角向区间与面积、碰撞网格路线与三角预算、两条 AO 指标口径。
+
+## 10 路线 C 行走层已上机（2026-12-27，abyss-landmark-01 一期）
+
+- **面积口径更正**（Astra 复核）：旧 `width × arc` 是根部矩形近似，改为与 `_geo_quad` 同源的三角面累加。L0 全层 93,363 → **62,374 m²**（旧虚高 49.7%）；L0 #0 区 **36,511 m²**（与 Astra 复算逐位一致，旧 56,785 作废）；L6 虚高最严重（41,561 → 15,166，+174%）。`--ledge-survey` 现同时打印新旧两种口径。
+- **局部碰撞**：只做 L0 `G_TOP` 顶面，1,088 三角面 / 3,264 顶点，`ConcavePolygonShape3D` + `StaticBody3D`（`L0WalkCollision`）；不做前裙/底面/井壁/其它六层。纯碰撞体、无网格、不进光柱遮挡采集。
+- **行走控制器**：独立 `CharacterBody3D`（`world/scripts/walk_player.gd`），胶囊 r0.35/h1.8（原点=脚底）、眼高 1.65m、走 3.4 / 跑 6.4 m/s、重力 26、跳 5.2、坡面 45°、贴地下压 −0.5、`y < 出生点 −30m` 复位。**F 切换飞行/行走**，切回时飞行相机位姿对齐玩家眼睛；飞行手感原样。
+- **出生点**：`L0 j=16 k=8`（k=8 = 断崖外缘行）→ (124.36, -206.43, 184.37)，r=222.4，角 56°，正对井心、俯角 −10°。
+- **四项自检**：落地 dy=0.000；向内走 2s 走 6.77m 全程贴地；走向崖外 `left_floor=true` 且 `reset=true`；空腔直落 3s 内回出生点。
+- **零差**：`--deep` 与 geo-02 基线 0/1,440,000、最大通道差 0。
+- **新暴露问题**：① 人眼尺度下体素贴图一格 8m，脚下读成光滑塑料板，需要亚米级细节层（材质层未动）；② 台面外缘单面（`G_TOP` 在崖沿是纸），近看需 ≥0.5m 倒角前缘；③ 普查"最大坡 3.1°"应按面片改口径，实测出生点面片倾斜 15.2°。
+- 新增诊断：`--fp` / `--fp-yaw` / `--fp-pitch` / `--fp-test`。
+- 源码 `projects/abyss/code/main.gd`、`code/walk_player.gd`；报告 `projects/abyss/reports/landmark-round01.md`；回执 `tasks/abyss-landmark-01-feedback.md`；截 `shots/fp01_edge.png`、`fp01_edge_down.png`、`fp01_along_edge.png`。
+- **待 Astra**：① 交接文档与 10_walk.gd 推仓库做比对（本轮压缩包未到，行走层是我按现有 main.gd 自写的）；② 确认或否决四个自定项（碰撞范围 1,088 面 / 样板区角向区间 / 重力 26+复位 −30m+键位 F / 出生点在 k=8）；③ AO 两项径向亮度指标的明文定义（他说已给，仓库里没有）。
