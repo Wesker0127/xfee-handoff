@@ -1,0 +1,14 @@
+同步状态：2026-12-27 14:30（CST）
+
+本机（GALAXY-DS）到 github.com:443 出口被重置（Recv failure / Could not connect），
+所以本轮只能用服务端 API 通道推文本：tasks/abyss-landmark-01-feedback.md、
+projects/abyss/reports/landmark-round01.md、projects/abyss/code/walk_player.gd、
+projects/abyss/code/main-walk-01.patch（main.gd 本轮改动看这个补丁）。
+
+还没上库的（等网络恢复后 git push 补）：
+- projects/abyss/code/main.gd 完整全文（此文件现在还是上一版）
+- projects/abyss/state.md §10
+- projects/abyss/code/ledge_survey_v2.txt（七层新旧面积日志）
+- projects/abyss/shots/fp01_edge.png、fp01_edge_down.png、fp01_along_edge.png（二进图像走不了 API）
+
+raw 读法不变：https://raw.githubusercontent.com/Wesker0127/xfee-handoff/main/<path>
