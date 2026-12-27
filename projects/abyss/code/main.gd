@@ -39,6 +39,18 @@ var _tex_column: Texture2D
 var _tex_breccia: Texture2D
 var _geo_masks: Array[PackedByteArray] = []
 
+# ---------- GEO-02 验收用（默认全部惰性）----------
+var _wall_mi: MeshInstance3D               # 井壁网格引用（光柱静态裁剪求交用）
+var _ledge_mis: Array[MeshInstance3D] = [] # 岩台网格引用
+var _lq_tools: Array[SurfaceTool] = []           # 岩台面组输出通道：正常=1 个，--geo-id=5 个
+var _lq_n: Array[int] = []                       # 各通道已写入顶点数（SurfaceTool 无 get_vertex_count）
+const G_TOP := 0
+const G_SKIRT := 1
+const G_BOTTOM := 2
+const G_END := 3
+const G_LIP := 4
+const G_ID_COLORS := [Color(1, 0, 0), Color(0, 1, 0), Color(0, 0, 1), Color(1, 1, 0), Color(1, 0, 1)]
+
 # ---------- 参数 ----------
 const FIS_C: Array[float] = [0.42, 1.86, 3.10, 4.62, 5.72]
 const FIS_W: Array[float] = [0.20, 0.14, 0.23, 0.13, 0.18]
@@ -62,6 +74,42 @@ const GEO_STEP := PI / 90.0
 const GEO_ROWS := 8
 
 
+func _geo_metric() -> void:
+    # GEO-02 验收：把 --only-ledge 选中层的「前裙每段上下端」投影到屏幕并打印，
+    # 供外部按 T（前裙厚度 px）/ W（可见台面宽度 px）两个试验门槛判定刀片感。
+    var only := _only_layers()
+    if only.is_empty():
+        print("METRIC_ERR need --only-ledge=<index>")
+        return
+    var idx: int = int(only[0])
+    var layer: Array = GEO_LAYERS[idx]
+    var mask: PackedByteArray = _geo_masks[idx]
+    var skirt: float = float(layer[4])
+    var h1: float = skirt * (1.0 - 0.34)
+    var n: int = 0
+    for j in mask.size():
+        if mask[j] == 0:
+            continue
+        var c := _geo_point(layer, j, GEO_ROWS)
+        var d := _geo_point(layer, j + 1, GEO_ROWS)
+        var cc := c + Vector3.DOWN * h1
+        var dd := d + Vector3.DOWN * h1
+        var pc: Vector2 = _cam.unproject_position(c)
+        var pd: Vector2 = _cam.unproject_position(d)
+        var pcc: Vector2 = _cam.unproject_position(cc)
+        var pdd: Vector2 = _cam.unproject_position(dd)
+        var tan: Vector2 = (pd - pc).normalized()
+        var perp := Vector2(-tan.y, tan.x)
+        var mt: Vector2 = (pc + pd) * 0.5
+        var mb: Vector2 = (pcc + pdd) * 0.5
+        var t_px: float = absf((mb - mt).dot(perp))
+        var seg_px: float = pc.distance_to(pd)
+        print("SEG layer=%d j=%d cx=%.2f cy=%.2f dx=%.2f dy=%.2f tx=%.2f ty=%.2f bx=%.2f by=%.2f T=%.3f len=%.3f" % [
+            idx, j, pc.x, pc.y, pd.x, pd.y, mt.x, mt.y, mb.x, mb.y, t_px, seg_px])
+        n += 1
+    print("METRIC_DONE layer=%d segments=%d" % [idx, n])
+
+
 func _ready() -> void:
     _voxel = _has_arg("--voxel")
     _load_textures()
@@ -75,6 +123,12 @@ func _ready() -> void:
     _build_beam()
     _build_landmark()
     _build_camera()
+    if _has_arg("--geo-metric"):
+        for i in 3:
+            await get_tree().process_frame
+        _geo_metric()
+        get_tree().quit()
+        return
     if _has_arg("--record"):
         await _record_frames()
     if _has_arg("--bench"):
@@ -380,12 +434,13 @@ func _push(st: SurfaceTool, p: Vector3, n: Vector3, c: Color, u: float, v: float
     st.add_vertex(p)
 
 
-func _finish(st: SurfaceTool, mat: ShaderMaterial) -> void:
+func _finish(st: SurfaceTool, mat: ShaderMaterial) -> MeshInstance3D:
     var mi := MeshInstance3D.new()
     mi.mesh = st.commit()
     mi.material_override = mat
     mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
     add_child(mi)
+    return mi
 
 
 # ---------- geometry ----------
@@ -428,7 +483,7 @@ func _build_wall() -> void:
             _push(st, p01, n01, c01, u0, v1)
             _push(st, p11, n11, c11, u1, v1)
             _push(st, p10, n10, c10, u1, v0)
-    _finish(st, _rock_mat(_tex_strata, 0.95, 0.40, 8.0, 0.0, true))
+    _wall_mi = _finish(st, _rock_mat(_tex_strata, 0.95, 0.40, 8.0, 0.0, true))
 
 
 func _build_bottom() -> void:
@@ -611,13 +666,39 @@ func _bench() -> void:
     get_tree().quit()
 
 
+func _lq(g: int, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+        u: float, v: float, du: float, dv: float, color: Color, outward: Vector3) -> void:
+    # 面组路由：正常模式 5 个面组共用一个 SurfaceTool（等价于旧行为）；
+    # --geo-id 模式下每组一个通道，各自用纯色 unshaded 材质，用于量前裙厚度/台面宽度
+    var gi: int = 0 if _lq_tools.size() == 1 else g
+    _lq_n[gi] += 6
+    _geo_quad(_lq_tools[gi], a, b, c, d, u, v, du, dv, color, outward)
+
+
+func _id_mat(col: Color) -> StandardMaterial3D:
+    var m := StandardMaterial3D.new()
+    m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    m.albedo_color = col
+    m.vertex_color_use_as_albedo = false
+    m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+    return m
+
+
 func _add_ledge(index: int) -> void:
     var layer: Array = GEO_LAYERS[index]
     var mask: PackedByteArray = _geo_masks[index]
     var depth: float = float(layer[0])
     var skirt: float = float(layer[4])
-    var st := SurfaceTool.new()
-    st.begin(Mesh.PRIMITIVE_TRIANGLES)
+    var only := _only_layers()
+    var id_mode: bool = _has_arg("--geo-id") and (only.is_empty() or only.has(index))
+    _lq_tools = []
+    _lq_n = []
+    var n_tools: int = 5 if id_mode else 1
+    for i in n_tools:
+        var s := SurfaceTool.new()
+        s.begin(Mesh.PRIMITIVE_TRIANGLES)
+        _lq_tools.append(s)
+        _lq_n.append(0)
     var u: float = 0.0
     for j in mask.size():
         var root_a := _geo_point(layer, j, 0)
@@ -632,9 +713,9 @@ func _add_ledge(index: int) -> void:
         # 根部本来就在名义壁内 2m；再往外 6m 作为埋进岩体的搭接片，避免斜条与解析壁面之间漏缝
         var lip_a := root_a + Vector3(root_a.x, 0.0, root_a.z).normalized() * 6.0
         var lip_b := root_b + Vector3(root_b.x, 0.0, root_b.z).normalized() * 6.0
-        _geo_quad(st, lip_a, lip_b, root_a, root_b, u, -6.0, du, 6.0, color, Vector3.UP)
+        _lq(G_LIP, lip_a, lip_b, root_a, root_b, u, -6.0, du, 6.0, color, Vector3.UP)
         # 外缘裙边
-        _geo_quad(st, root_a, root_b, root_a + Vector3.DOWN * skirt,
+        _lq(G_END, root_a, root_b, root_a + Vector3.DOWN * skirt,
                 root_b + Vector3.DOWN * skirt, u, 0.0, du, skirt, side, radial)
         var v: float = 0.0
         for k in GEO_ROWS:
@@ -650,18 +731,30 @@ func _add_ledge(index: int) -> void:
             var cc := c + Vector3.DOWN * h1
             var dd := d + Vector3.DOWN * h1
             var dv: float = float(layer[1]) / float(GEO_ROWS)
-            _geo_quad(st, a, b, c, d, u, v, du, dv, color, Vector3.UP)
-            _geo_quad(st, aa, bb, cc, dd, u, v, du, dv, side, Vector3.DOWN)
+            _lq(G_TOP, a, b, c, d, u, v, du, dv, color, Vector3.UP)
+            _lq(G_BOTTOM, aa, bb, cc, dd, u, v, du, dv, side, Vector3.DOWN)
             if k == GEO_ROWS - 1:
                 var inward := -Vector3(c.x + d.x, 0.0, c.z + d.z).normalized()
-                _geo_quad(st, c, d, cc, dd, u, 0.0, du, h1, side, inward)
+                _lq(G_SKIRT, c, d, cc, dd, u, 0.0, du, h1, side, inward)
             if j == 0 or mask[j - 1] == 0:
-                _geo_quad(st, a, c, aa, cc, v, 0.0, dv, h0, side, a - b)
+                _lq(G_END, a, c, aa, cc, v, 0.0, dv, h0, side, a - b)
             if j == mask.size() - 1 or mask[j + 1] == 0:
-                _geo_quad(st, b, d, bb, dd, v, 0.0, dv, h0, side, b - a)
+                _lq(G_END, b, d, bb, dd, v, 0.0, dv, h0, side, b - a)
             v += dv
         u += du
-    _finish(st, _rock_mat(_tex_rubble, 0.44, 0.42, 7.0, 0.85))
+    if id_mode:
+        for g in _lq_tools.size():
+            if _lq_n[g] == 0:
+                continue
+            var mi := MeshInstance3D.new()
+            mi.mesh = _lq_tools[g].commit()
+            mi.material_override = _id_mat(G_ID_COLORS[g])
+            mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+            add_child(mi)
+            _ledge_mis.append(mi)
+    else:
+        _ledge_mis.append(_finish(_lq_tools[0], _rock_mat(_tex_rubble, 0.44, 0.42, 7.0, 0.85)))
+    _lq_tools = []
 
 
 func _pushc(st: SurfaceTool, p: Vector3, n: Vector3, c: Color) -> void:
@@ -676,31 +769,81 @@ func _add_beam_layer(start: Vector3, axis: Vector3, r0: float, r1: float, opacit
     # 与任务单的差别：环面垂直于光轴，不是水平面。
     # 水平环在斜轴上会变成 8m 一级的台阶，顶端贴近相机处能看出"玻璃管一层层"，实测不可接受。
     # 环心世界深度与该环所有顶点同值，所以 alpha 曲线与任务的 80/320m 判据完全一致。
-    var segs: int = 48
-    var rings: int = 40
+    var segs: int = BEAM_SEGS
+    var rings: int = BEAM_RINGS
     var axis_len: float = (320.0 + start.y) / -axis.y
     var ref: Vector3 = Vector3.UP if absf(axis.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
     var e1: Vector3 = axis.cross(ref).normalized()
     var e2: Vector3 = axis.cross(e1).normalized()
-    var st := SurfaceTool.new()
-    st.begin(Mesh.PRIMITIVE_TRIANGLES)
+    # GEO-02 静态射线裁剪：96 条/壳（48 顶点方向 + 48 边中点），取每列最近遮挡
+    var t_clip: int = Time.get_ticks_msec()
+    var hits: Array = [0, INF, -INF]
+    var ends := _beam_end(start, axis, e1, e2, r0, r1, axis_len, hits)
+    var clip_ms: int = Time.get_ticks_msec() - t_clip
+
+    var pos := PackedVector3Array()
+    var col := PackedColorArray()
+    pos.resize((rings + 1) * segs)
+    col.resize((rings + 1) * segs)
     for i in rings + 1:
         var f: float = float(i) / float(rings)
         var length_m: float = f * axis_len
         var center: Vector3 = start + axis * length_m
-        var radius: float = lerpf(r0, r1, length_m / 2500.0)
-        # 80m 内满强度，320m 处归零
+        # 80m 内满强度，320m 处归零（环心世界深度，与上一轮判据一致）
         var fade: float = 1.0 - smoothstep(80.0, 320.0, -center.y)
         for j in segs:
             var a: float = TAU * float(j) / float(segs)
-            st.set_color(Color(1.0, 1.0, 1.0, opacity * fade))
-            st.add_vertex(center + radius * (e1 * cos(a) + e2 * sin(a)))
+            var u: Vector3 = e1 * cos(a) + e2 * sin(a)
+            var e: float = ends[j]
+            var se: float = minf(length_m, e)
+            var radius: float = r0 + se * ((r1 - r0) / 2500.0)
+            var p: Vector3 = start + axis * se + u * radius
+            var al: float = opacity * fade
+            var off: bool = false
+            if e < axis_len:
+                al *= 1.0 - smoothstep(e - 12.0, e, length_m)
+                if length_m >= e:
+                    off = true
+            # 世界深度硬截止：与原环心 fade 取 min（Astra 规格）；越过 y=-320 的顶点压回平面，该处 alpha 已为 0
+            var df: float = 1.0 - smoothstep(288.0, 320.0, -p.y)
+            al = minf(al, opacity * df)
+            if off:
+                al = 0.0
+            if p.y < -320.0:
+                p.y = -320.0
+                al = 0.0
+            pos[i * segs + j] = p
+            col[i * segs + j] = Color(1.0, 1.0, 1.0, al)
+
+    var dropped: int = 0
+    var straddle: int = 0
+    var _beam_min_y: float = 0.0
+    for v in pos:
+        _beam_min_y = minf(_beam_min_y, v.y)
+    for j in segs:
+        if absf(ends[j] - ends[(j + 1) % segs]) > 16.0:
+            straddle += 1
+    var st := SurfaceTool.new()
+    st.begin(Mesh.PRIMITIVE_TRIANGLES)
     for i in rings:
+        var s1: float = float(i + 1) / float(rings) * axis_len
         for j in segs:
-            var a: int = i * segs + j
-            var b: int = i * segs + (j + 1) % segs
-            for idx in [a, b, a + segs, b, b + segs, a + segs]:
-                st.add_index(idx)
+            var jn: int = (j + 1) % segs
+            # 截止差 >16m 的桥接面跨越遮挡物时直接丢掉（Astra 允许的兜底，不伪造截止）
+            if absf(ends[j] - ends[jn]) > 16.0 and minf(ends[j], ends[jn]) < s1:
+                dropped += 1
+                continue
+            var i00: int = i * segs + j
+            var i01: int = i * segs + jn
+            var i10: int = (i + 1) * segs + j
+            var i11: int = (i + 1) * segs + jn
+            if (pos[i00] - pos[i10]).length_squared() < 1e-6 and (pos[i01] - pos[i11]).length_squared() < 1e-6:
+                continue
+            for idx in [i00, i01, i10, i01, i11, i10]:
+                st.set_color(col[idx])
+                st.add_vertex(pos[idx])
+    print("CLIP r0=%.1f hits=%d min_s=%.2f max_s=%.2f straddle_cols=%d dropped_tris=%d clip_ms=%d depth_min_y=%.2f" % [
+        r0, hits[0], hits[1], hits[2], straddle, dropped, clip_ms, _beam_min_y])
     var m := StandardMaterial3D.new()
     m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -722,8 +865,287 @@ func _build_beam() -> void:
     # 两层同心壳，双面叠加出体积层次；深度衰减由顶点 alpha 承担
     var axis := -Vector3(0.231, 0.788, 0.571).normalized()
     var start := Vector3(-24.0, -6.0, 14.0)
+    _collect_occ()
+    var pr: Vector3 = start
+    if _has_arg("--clip-dbg"):
+        print("OCC wall_v=%d ledge_tris=%d bins=%d" % [_wall_verts.size(), _ledge_tris.size() / 3, _ledge_bins.size()])
+        for dd in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(0, -1, 0)]:
+            print("PROBE %s wall=%.2f ledge=%.2f" % [dd, _hit_wall(pr, dd, 1200.0), _hit_ledge(pr, dd, 1200.0)])
+        # 1) 光柱圆锥与最近岩台的间隙：束内岩台重心到光轴的距离 vs 当地外壳半径
+        var min_gap: float = INF
+        var gap_s: float = 0.0
+        for ti in range(0, _ledge_tris.size() / 3, 7):
+            var i1: int = ti * 3
+            var c2: Vector3 = (_ledge_tris[i1] + _ledge_tris[i1 + 1] + _ledge_tris[i1 + 2]) / 3.0
+            var s2: float = (c2.y - pr.y) / axis.y
+            if s2 < 0.0 or s2 > 398.5:
+                continue
+            var ax_pt: Vector3 = pr + axis * s2
+            var r_shell: float = 38.0 + s2 * (78.0 / 2500.0)
+            var gap: float = Vector2(c2.x - ax_pt.x, c2.z - ax_pt.z).length() - r_shell
+            if gap < min_gap:
+                min_gap = gap
+                gap_s = s2
+        print("LEDGE-GAP min_clearance_to_outer_shell=%.2f m at s=%.1f" % [min_gap, gap_s])
+    if _has_arg("--clip-test"):
+        # T1：y=-160 水平挡板精度验收（48 个楔形，注册进全部分箱，只验交距数学）
+        var p0: Vector3 = pr + axis * ((-160.0 - pr.y) / axis.y)
+        var nold: int = _ledge_tris.size()
+        var NB: int = 48
+        for k in NB:
+            var a1: float = TAU * float(k) / float(NB)
+            var a2: float = TAU * float(k + 1) / float(NB)
+            _ledge_tris.append(p0)
+            _ledge_tris.append(p0 + Vector3(cos(a1), 0.0, sin(a1)) * 200.0)
+            _ledge_tris.append(p0 + Vector3(cos(a2), 0.0, sin(a2)) * 200.0)
+        var allb := PackedInt32Array()
+        for ti in NB:
+            allb.append(nold / 3 + ti)
+        for b in ANG_BINS:
+            _ledge_bins[b] = allb
+        var e1b: Vector3 = axis.cross(Vector3.UP if absf(axis.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT).normalized()
+        var e2b: Vector3 = axis.cross(e1b).normalized()
+        var maxerr: float = 0.0
+        var ncol: int = 0
+        for j in BEAM_SEGS:
+            var a: float = TAU * float(j) / float(BEAM_SEGS)
+            var u: Vector3 = e1b * cos(a) + e2b * sin(a)
+            var got: float = _cast_s(pr, axis, 38.0, 116.0, u, 398.5)
+            # Astra 给的理论交距：(-160-P(0).y)/(axis.y+(r1-r0)*u.y/2500)，y 关于 s 线性
+            var want: float = (-160.0 - (pr + u * 38.0).y) / (axis.y + u.y * (78.0 / 2500.0))
+            if got == INF:
+                print("T1 MISS j=%d want=%.3f" % [j, want])
+            else:
+                maxerr = maxf(maxerr, absf(got - want))
+                ncol += 1
+        print("T1 plane_y=-160 cols=%d max_err=%.4f m" % [ncol, maxerr])
+        _ledge_tris.resize(nold)
+        _collect_occ()
+        # T2：分箱剪枝正确性（抽检 45 个真实岩台三角形，剪枝结果 vs 全量暴力）
+        var ntest2: int = 0
+        var nmatch: int = 0
+        for ti in range(0, _ledge_tris.size() / 3, 331):
+            var i0: int = ti * 3
+            var a0: Vector3 = _ledge_tris[i0]
+            var b0: Vector3 = _ledge_tris[i0 + 1]
+            var c0: Vector3 = _ledge_tris[i0 + 2]
+            var cen: Vector3 = (a0 + b0 + c0) / 3.0
+            var nrm: Vector3 = (b0 - a0).cross(c0 - a0)
+            if nrm.length() < 1e-6:
+                continue
+            nrm = nrm.normalized()
+            if nrm.dot(cen - pr) < 0.0:
+                nrm = -nrm
+            var o2: Vector3 = cen + nrm * 6.0
+            var hp: float = _hit_ledge(o2, -nrm, 50.0)
+            var hb: float = INF
+            for tq in _ledge_tris.size() / 3:
+                var j0: int = tq * 3
+                var t: float = _tri_hit(o2, -nrm, _ledge_tris[j0], _ledge_tris[j0 + 1], _ledge_tris[j0 + 2])
+                if t > 0.0 and t <= 50.0 and t < hb:
+                    hb = t
+            ntest2 += 1
+            if (hp == INF and hb == INF) or absf(hp - hb) <= 0.05:
+                nmatch += 1
+        print("T2 prune_chk tested=%d match=%d pct=%.1f" % [ntest2, nmatch, 100.0 * float(nmatch) / float(maxi(ntest2, 1))])
     _add_beam_layer(start, axis, 38.0, 116.0, 0.030)
     _add_beam_layer(start, axis, 20.0, 62.0, 0.045)
+
+
+# ---------- GEO-02：光柱静态射线裁剪 ----------
+# 思路（按 Astra 规格）：沿真实锥面母线发 48 个顶点方向 + 48 个相邻中线，共 96 条/壳；
+# 每条求最近遮挡交点，列 j 取自身与左右半列最小 hit_s；顶点放在 P(min(s_i,end))，
+# 命中处乘 1-smoothstep(end-12,end,s_i) 并把 s_i>=end 的 alpha 强制归零。
+# 不做贯穿全井的外壳，不加光强。
+
+var _wall_verts: PackedVector3Array = PackedVector3Array()
+var _ledge_tris: PackedVector3Array = PackedVector3Array()
+var _ledge_bins: Dictionary = {}
+
+const BEAM_SEGS := 48
+const BEAM_RINGS := 40
+const ANG_BINS := 720
+
+
+func _collect_occ() -> void:
+    # 墙体：按 (环 i, 分段 j) 顺序写入的 6 顶点/格，无索引数组
+    if _wall_mi != null and _wall_mi.mesh != null:
+        var a: Array = _wall_mi.mesh.surface_get_arrays(0)
+        _wall_verts = a[Mesh.ARRAY_VERTEX]
+    # 岩台：全部层合并成一串三角形，另建角向分箱粗筛
+    _ledge_tris = PackedVector3Array()
+    _ledge_bins = {}
+    for mi in _ledge_mis:
+        if mi.mesh == null:
+            continue
+        var arr: Array = mi.mesh.surface_get_arrays(0)
+        var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+        var base: int = _ledge_tris.size()
+        for v in vs:
+            _ledge_tris.append(v)
+        var ntri: int = int(vs.size() / 3)
+        for k in ntri:
+            var p0: Vector3 = _ledge_tris[base + k * 3]
+            var p1: Vector3 = _ledge_tris[base + k * 3 + 1]
+            var p2: Vector3 = _ledge_tris[base + k * 3 + 2]
+            var cen: Vector3 = (p0 + p1 + p2) / 3.0
+            var b: int = int(floor((atan2(cen.z, cen.x) + PI) / TAU * float(ANG_BINS)))
+            b = posmod(b, ANG_BINS)
+            if not _ledge_bins.has(b):
+                _ledge_bins[b] = PackedInt32Array()
+            var list: PackedInt32Array = _ledge_bins[b]
+            list.append(int(base / 3) + k)
+            _ledge_bins[b] = list
+
+
+# Möller–Trumbore（双面：取绝对值判平行，t>eps 即算命中）
+func _tri_hit(o: Vector3, d: Vector3, a: Vector3, b: Vector3, c: Vector3) -> float:
+    var e1: Vector3 = b - a
+    var e2: Vector3 = c - a
+    var pv: Vector3 = d.cross(e2)
+    var det: float = e1.dot(pv)
+    if absf(det) < 1e-9:
+        return -1.0
+    var inv: float = 1.0 / det
+    var tv: Vector3 = o - a
+    var u: float = tv.dot(pv) * inv
+    if u < -1e-6 or u > 1.0 + 1e-6:
+        return -1.0
+    var qv: Vector3 = tv.cross(e1)
+    var v: float = d.dot(qv) * inv
+    if v < -1e-6 or u + v > 1.0 + 1e-6:
+        return -1.0
+    var t: float = e2.dot(qv) * inv
+    return t if t > 1e-4 else -1.0
+
+
+func _hit_ledge(o: Vector3, d: Vector3, maxlen: float) -> float:
+    # 角向分箱粗筛：沿线段取 9 个采样点的角度 bin（±1）并集，只精测这些格里的三角形
+    var bins := {}
+    for q in 9:
+        var p: Vector3 = o + d * (maxlen * float(q) / 8.0)
+        var b: int = int(floor((atan2(p.z, p.x) + PI) / TAU * float(ANG_BINS)))
+        for k in range(b - 1, b + 2):
+            bins[posmod(k, ANG_BINS)] = true
+    var best: float = INF
+    for key in bins.keys():
+        if not _ledge_bins.has(key):
+            continue
+        var list: PackedInt32Array = _ledge_bins[key]
+        for ti in list:
+            var i0: int = ti * 3
+            var t: float = _tri_hit(o, d, _ledge_tris[i0], _ledge_tris[i0 + 1], _ledge_tris[i0 + 2])
+            if t > 0.0 and t < best and t <= maxlen:
+                best = t
+    return best
+
+
+func _hit_wall(o: Vector3, d: Vector3, maxlen: float) -> float:
+    # 用解析半径做粗定位（与网格顶点同源），再只测候选格的真实三角形
+    if _wall_verts.size() == 0:
+        return INF
+    var prev_s: float = 0.0
+    var prev_f: float = _rad_f(o, d, 0.0)
+    var hit_s: float = -1.0
+    for q in range(1, 97):
+        var s: float = maxlen * float(q) / 96.0
+        var f: float = _rad_f(o, d, s)
+        if prev_f < 0.0 and f >= 0.0:
+            var lo: float = prev_s
+            var hi: float = s
+            for it in 20:
+                var mid: float = (lo + hi) * 0.5
+                if _rad_f(o, d, mid) < 0.0:
+                    lo = mid
+                else:
+                    hi = mid
+            hit_s = hi
+            break
+        prev_s = s
+        prev_f = f
+    if hit_s < 0.0:
+        return INF
+    var p: Vector3 = o + d * hit_s
+    var t0: float = clampf(-p.y / DEPTH_MAX, 0.0, 1.0)
+    var i0: int = clampi(int(t0 * RINGS), 0, RINGS - 1)
+    var j0: int = posmod(int(floor((atan2(p.z, p.x) / TAU) * SEG)), SEG)
+    var best: float = INF
+    for di in [-1, 0, 1]:
+        var i: int = i0 + di
+        if i < 0 or i >= RINGS:
+            continue
+        for dj in [-1, 0, 1]:
+            var j: int = posmod(j0 + dj, SEG)
+            var base: int = (i * SEG + j) * 6
+            for half in 2:
+                var x: int = base + half * 3
+                if x + 2 >= _wall_verts.size():
+                    continue
+                var t: float = _tri_hit(o, d, _wall_verts[x], _wall_verts[x + 1], _wall_verts[x + 2])
+                if t > 0.0 and t < best:
+                    best = t
+    if best == INF:
+        return hit_s
+    return best
+
+
+func _rad_f(o: Vector3, d: Vector3, s: float) -> float:
+    var p: Vector3 = o + d * s
+    var t: float = clampf(-p.y / DEPTH_MAX, 0.0, 1.0)
+    var a: float = atan2(p.z, p.x)
+    return Vector2(p.x, p.z).length() - _radius_at(t, a)
+
+
+func _seg_hit(o: Vector3, d: Vector3, maxlen: float) -> float:
+    var hw: float = _hit_wall(o, d, maxlen)
+    var hl: float = _hit_ledge(o, d, maxlen)
+    return minf(hw, hl)
+
+
+func _beam_end(start: Vector3, axis: Vector3, e1: Vector3, e2: Vector3,
+        r0: float, r1: float, L: float, hits: Array) -> PackedFloat32Array:
+    var n: int = BEAM_SEGS
+    var hi := PackedFloat32Array()
+    var hh := PackedFloat32Array()
+    hi.resize(n)
+    hh.resize(n)
+    var ur: Array[Vector3] = []
+    for j in n:
+        var a: float = TAU * float(j) / float(n)
+        ur.append(e1 * cos(a) + e2 * sin(a))
+    for j in n:
+        var a2: float = TAU * (float(j) + 0.5) / float(n)
+        var uh: Vector3 = (ur[j] + ur[(j + 1) % n]) * 0.5   # 正好落在多边形边中点，不归一化
+        hi[j] = _cast_s(start, axis, r0, r1, ur[j], L)
+        hh[j] = _cast_s(start, axis, r0, r1, uh, L)
+    var ends := PackedFloat32Array()
+    ends.resize(n)
+    for j in n:
+        var m: float = minf(hi[j], minf(hh[posmod(j - 1, n)], hh[j]))
+        if m < INF:
+            hits[0] = int(hits[0]) + 1
+            if m < hits[1]:
+                hits[1] = m
+            if m > hits[2]:
+                hits[2] = m
+            ends[j] = maxf(0.0, m - 1.0)
+        else:
+            ends[j] = L
+    return ends
+
+
+func _cast_s(start: Vector3, axis: Vector3, r0: float, r1: float, u: Vector3, L: float) -> float:
+    var k: Vector3 = axis + u * ((r1 - r0) / 2500.0)
+    var o: Vector3 = start + u * r0
+    var kl: float = k.length()
+    if kl < 1e-6:
+        return INF
+    var d: Vector3 = k / kl
+    var maxlen: float = L * kl
+    var h: float = _seg_hit(o, d, maxlen)
+    if h == INF:
+        return INF
+    return h / kl
 
 
 func _build_landmark() -> void:
@@ -770,6 +1192,11 @@ func _build_camera() -> void:
         _cam.fov = 72.0
         _cam.position = Vector3(150.0, -330.0, 90.0)
         _cam.look_at(Vector3(-90.0, -880.0, -60.0), Vector3.UP)
+    elif _has_arg("--oblique"):
+        # GEO-02 验收机位：26.24° 斜俯，同时看见 L3 台面与前裙（诊断用，不替代游览视角）
+        _cam.fov = 58.0
+        _cam.position = Vector3(45.0, -750.0, 50.0)
+        _cam.look_at(Vector3(-160.0, -880.0, -116.0), Vector3.UP)
     elif _has_arg("--deep"):
         # 井内向下看机位：这才是判断"深渊"的机位
         _cam.fov = 78.0

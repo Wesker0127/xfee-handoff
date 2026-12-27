@@ -58,3 +58,15 @@
 - 对比图：`projects/abyss/shots/cmp_geo_deep.jpg`（v3.1 / A / A+B+C / A+B+C+D2）、`cmp_geo_near.jpg`、`cmp_geo_far.jpg`
 - 当前源码：`projects/abyss/code/main.gd`（930 行）
 - 测量口径提醒：`v2_*` 是冻结的 v3.1 基线，`new_*` 是 Astra 原曲线那版，别拿错；遮挡率必须零阈值。
+
+## 7 round 03 已落地（2026-12-27，geo-02：斜俯机位 + 光柱静态射线裁剪）
+
+按 `tasks/abyss-geo-01-feedback-reply.md` 的 §1/§2 执行，材质 v3.1、雾、世界尺寸、三旧机位、宽深比 3.95 全未动：
+
+- **`--oblique` 斜俯验收机位**：FOV58、pos(45,-750,50)、look_at(-160,-880,-116)、26.24°、1600×900。重拍 0/1,440,000 零差；配套 `--geo-id` 面组 ID 图（顶面红/前裙绿/端面黄/搭接片品红）与 `--geo-metric` 投影打印。
+- **刀片感两项门槛双通过**：前裙厚度 T 加权中位 33.74px（≥12）、台面宽度 W 加权中位 98px（≥40）；25 段可见前裙、总可见长 674.2px。按 Astra 规则 → 归因俯视投影，**不增 ±16°、不加厚前裙**，岩台几何零改动。
+- **光柱静态射线裁剪**：两壳各 96 条母线射线，命中 0（束内岩台重心到外壳面最小间隙 66.16m，物理上照不到）；挡板 y=-160 单列交距误差 0.0001m；分箱剪枝与全量暴力 46/46 一致；320m 平面无越界（最低顶点 -320.00）。未加壳、未提亮。
+- 与 D2 的零阈值 PNG 差：deep 490px（0.034%，最大通道 6）、near 0、far 0。三角面 175,494 未变；deep 帧时 1.303 → 1.087ms。
+- **AO 未启用**（等主创批准解冻墙实例）。
+- 回执：`tasks/abyss-geo-02-feedback.md`；报告：`projects/abyss/reports/geo-round03.md`；源码：`projects/abyss/code/main.gd`（1357 行）
+- 图：`projects/abyss/shots/geo02_oblique_full.png`、`geo02_oblique_no_ledge.png`、`geo02_oblique_ledge_L3.png`、`geo02_oblique_id_L3.png`、`geo02_beam_clip_deep.png`
