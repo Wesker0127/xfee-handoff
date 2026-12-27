@@ -1453,8 +1453,15 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # 站上去的头一件事：沿脚下垂直射线找台面，把脚底精确落到面上
 func _snap_player_to_surface() -> void:
-    var from: Vector3 = _spawn_pt + Vector3.UP * 12.0
-    var q := PhysicsRayQueryParameters3D.create(from, _spawn_pt + Vector3.DOWN * 40.0)
+    # --fp-back=<m>：从崖沿往内退几米再站（构图用；默认 0 = 脚正好在沿上）
+    var base: Vector3 = _spawn_pt
+    for a in OS.get_cmdline_user_args():
+        if a.begins_with("--fp-back="):
+            var back: float = float(a.substr(10))
+            var out: Vector3 = Vector3(_spawn_pt.x, 0.0, _spawn_pt.z).normalized()
+            base = _spawn_pt - out * back
+    var from: Vector3 = base + Vector3.UP * 12.0
+    var q := PhysicsRayQueryParameters3D.create(from, base + Vector3.DOWN * 40.0)
     # 必须排除玩家自己：射线起点在 12m 高处，会先打到自己胶囊的顶端（实测 −205.07 = 脚底 +1.85）
     if _player != null:
         q.exclude = [_player.get_rid()]
