@@ -60,6 +60,11 @@ uniform float detail_fade : hint_range(0.0, 1.0) = 1.0;
 uniform float detail_begin = 400.0;
 uniform float detail_end = 1600.0;
 
+// AO 开关（abyss-ao-01，默认关；关时与冻结 v3.1 基线逐像素零差）
+// 只吃井壁顶点色 alpha 里烘好的遮蔽值，一次替换原 gain，不与深度压暗连乘。
+// 关掉时整段分支不执行，不存在任何隐式影响。
+uniform float ao_on : hint_range(0.0, 1.0) = 0.0;
+
 varying vec3 v_wpos;
 varying vec3 v_wn;
 
@@ -139,6 +144,13 @@ void fragment() {
 
     // 只在这里压一次；真正的雾交给 Environment
     float gain = mix(1.0, deep_gain, depth_weight * far_weight);
+
+    // AO：顶点色 alpha 已烘好遮蔽（1=无遮蔽，实测下限 0.8157）。
+    // 公式按 Astra 定稿：effective_gain = max(deep_gain, gain * clamp(COLOR.a, 0.8, 1.0))
+    // 一次替换原 gain，不与上面任何压暗项连乘；max 保证 AO 不会把岩面压过深度下限。
+    if (ao_on > 0.5) {
+        gain = max(deep_gain, gain * clamp(COLOR.a, 0.8, 1.0));
+    }
 
     vec3 col = c * lightness * shade * gain;
 

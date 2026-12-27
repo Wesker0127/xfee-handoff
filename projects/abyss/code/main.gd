@@ -381,6 +381,8 @@ func _voxel_mat(tex: Texture2D, light_v: float, dim_v: float, tint_a: Vector3 = 
         m.set_shader_parameter("top_wash", 0.0)
     if cell_uv > 0.0:
         m.set_shader_parameter("voxel_uv", cell_uv)
+    # AO 开关：显式写死 0/1，避免 shader 默认值被历史实例带偏（--ao-on 才开，默认关）
+    m.set_shader_parameter("ao_on", 1.0 if _has_arg("--ao-on") else 0.0)
     return m
 
 
@@ -1326,6 +1328,14 @@ func _build_camera() -> void:
         _cam.fov = 58.0
         _cam.position = Vector3(45.0, -750.0, 50.0)
         _cam.look_at(Vector3(-160.0, -880.0, -116.0), Vector3.UP)
+    elif _has_arg("--ao-l0"):
+        # AO 补拍机位（自拟，2026-12-27）：从 L0 #0 区（角 53.8°、r≈253）下方 60m 仰视，
+        # 画面下半部就是「岩台下方 skirt+48m 的井壁」，AO 遮蔽最重的一带。
+        # 注意：Astra 给的 --ao 机位本身也是有效的（实测改像素 6.07%，集中在画面中带），
+        # 早期"该机位 A/B 零差"是 shot.ps1 吞参数的假结论，与本机位无关。
+        _cam.fov = 60.0
+        _cam.position = Vector3(64.97, -290.0, 88.76)
+        _cam.look_at(Vector3(136.0, -226.0, 186.0), Vector3.UP)
     elif _has_arg("--ao"):
         # GEO-03 诊断机位（Astra 建议，2026-12-27）：从 960m 仰视，看岩台底面与遮蔽关系
         _cam.fov = 65.0

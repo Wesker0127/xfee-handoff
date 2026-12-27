@@ -80,3 +80,13 @@
 - 碰撞系统现状：全工程 0 个碰撞体；玩家为 `fly_camera.gd` 自由飞行（无重力无碰撞）。可行走路线 a/b/c 待主创选。
 - 任务单：`tasks/abyss-landmark-01.md`（含 L0 实测、抽样点、资产与接口清单、交付要求）；原始数据：`code/ledge_survey.txt`；图：`shots/geo03_ao_camera.png`、`shots/landmark01_l0_platform.png`
 - 源码：`code/main.gd`（1,455 行）
+
+## 9 主创决策落地 + AO 已实装（2026-12-27）
+
+- **主创四条决策**：移动路线 C（真实物理行走 + 自由飞行双模式，永久保留 A、跳过 B；一期只在第一层局部建碰撞；行走用独立 CharacterBody3D，含重力/碰撞/坡面/安全出生点/坠落复位/模式切换）；AO 批准独立 A/B（默认关、不破坏冻结材质基线）；第一建设区 = L0 #0 区 56,785 m²（一期只做局部样板区）；首批四件地标 = 观景平台 / 木质栈道 / 悬崖木屋 / 巨树。
+- **AO 开关已实装**：`voxel_paint.gdshader` 加 `uniform float ao_on`（默认 0），按定稿式 `effective_gain = max(deep_gain, gain * clamp(COLOR.a, 0.8, 1.0))` 一次替换原 gain；`main.gd/_voxel_mat()` 显式写 0/1，仅 `--ao-on` 打开。**开关关：`--deep` 与 geo-02 基线 0/1,440,000 零差、最大通道差 0**。开关开：`--ao` 机位像素差 7.07%（全图均值 −0.16%、中心 −0.57%）、`--ao-l0` 补拍机位 22.12%（−0.91%、−0.89%）、`--deep` 1.08%（−0.02%）；>5% 压暗像素三机位均为 0；变化只落在岩台下方井壁带，岩台/地表/光柱不动。
+- **新增 `--ao-l0` 补拍机位**（FOV60、pos(64.97,-290,88.76)、look_at(136,-226,186)，L0 #0 区角 53.8° 台下 60m 仰视），专门用肉眼验收台底阴影带。
+- **工具更正**：`docs/geo/shot.ps1` 原 `Start-Process -ArgumentList` 传数组会吞掉最后一个参数（`--ao-l0`+`--ao-on` 只到前者），导致第一轮 AO A/B 是假零差；已改为拼命令串。复核 `--oblique` T/W 复测仍为 33.74px / 98px，与 geo-02 回执一致。
+- 报告 `projects/abyss/reports/ao-round01.md`；开工任务单 `tasks/abyss-landmark-01-decision.md`；`tasks/abyss-landmark-01.md` §5 已标注拍板结果。
+- 源码同步：`projects/abyss/code/main.gd`、`code/voxel_paint.gdshader`、`code/aostat.ps1`；图：`shots/ao01_ab_ao.png`、`shots/ao01_ab_ao_on.png`、`shots/ao01_abl0_off.png`、`shots/ao01_abl0_on.png`。
+- 待 Astra：样板区角向区间与面积、碰撞网格路线与三角预算、两条 AO 指标口径。
