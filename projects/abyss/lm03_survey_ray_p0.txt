@@ -1,0 +1,46 @@
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+Vulkan 1.4.357 - Forward+ - Using Device #0: NVIDIA - NVIDIA GeForce RTX 3060 Ti
+
+BOARDWALK triangles=14492 boxes=16
+BOARDWALK2 landing=5 mitre=20 plinths=19+2 sign=1 lanterns=2 lights=0
+CLIP r0=38.0 hits=0 min_s=inf max_s=-inf straddle_cols=0 dropped_tris=0 clip_ms=153 depth_min_y=-320.00
+CLIP r0=20.0 hits=0 min_s=inf max_s=-inf straddle_cols=0 dropped_tris=0 clip_ms=147 depth_min_y=-320.00
+COLL L0 tri_faces=1088 verts=3264
+SPAWN L0 j=20 k=4 world=(146.19,-210.04,216.73)
+HUT RAY from=(146.00,228.00) dir=(-0.543,-0.840) len=60.0 step=3.00
+RAY s=0.0 x=146.00 z=228.00 y=-209.826 r=270.7
+RAY s=3.0 x=144.37 z=225.48 y=-209.885 r=267.7
+RAY s=6.0 x=142.74 z=222.96 y=-209.978 r=264.7
+RAY s=9.0 x=141.12 z=220.44 y=-209.894 r=261.7
+RAY s=12.0 x=139.49 z=217.92 y=-209.793 r=258.7
+RAY s=15.0 x=137.86 z=215.40 y=-209.789 r=255.7
+RAY s=18.0 x=136.23 z=212.88 y=-209.629 r=252.7
+RAY s=21.0 x=134.61 z=210.36 y=-209.308 r=249.7
+RAY s=24.0 x=132.98 z=207.84 y=-209.027 r=246.7
+RAY s=27.0 x=131.35 z=205.32 y=-208.824 r=243.7
+RAY s=30.0 x=129.72 z=202.80 y=-208.456 r=240.7
+RAY s=33.0 x=128.10 z=200.28 y=-208.089 r=237.7
+RAY s=36.0 x=126.47 z=197.76 y=-207.699 r=234.7
+RAY s=39.0 x=124.84 z=195.24 y=-207.566 r=231.7
+RAY s=42.0 x=123.21 z=192.72 y=-207.438 r=228.7
+RAY s=45.0 x=121.59 z=190.20 y=-207.137 r=225.7
+RAY s=48.0 x=119.96 z=187.68 y=-207.162 r=222.7
+RAY s=51.0 x=118.33 z=185.16 y=-207.418 r=219.7
+RAY s=54.0 x=116.70 z=182.64 y=-207.584 r=216.7
+RAY s=57.0 x=115.07 z=180.12 y=nan r=213.7
+RAY s=60.0 x=113.45 z=177.60 y=nan r=210.7
+RAY DONE
+HUT RAY from=(146.00,228.00) dir=(0.000,1.000) len=30.0 step=3.00
+RAY s=0.0 x=146.00 z=228.00 y=-209.826 r=270.7
+RAY s=3.0 x=146.00 z=231.00 y=nan r=273.3
+RAY s=6.0 x=146.00 z=234.00 y=-209.824 r=275.8
+RAY s=9.0 x=146.00 z=237.00 y=nan r=278.4
+RAY s=12.0 x=146.00 z=240.00 y=-209.881 r=280.9
+RAY s=15.0 x=146.00 z=243.00 y=-209.990 r=283.5
+RAY s=18.0 x=146.00 z=246.00 y=-209.999 r=286.1
+RAY s=21.0 x=146.00 z=249.00 y=-210.000 r=288.6
+RAY s=24.0 x=146.00 z=252.00 y=nan r=291.2
+RAY s=27.0 x=146.00 z=255.00 y=nan r=293.8
+RAY s=30.0 x=146.00 z=258.00 y=nan r=296.4
+RAY DONE
+HUT DONE
